@@ -12,7 +12,7 @@ const fail = m => { throw new Error(m); };
 const r1 = n => Math.round((n + Number.EPSILON) * 10) / 10;
 
 const Store = {
-  TYPES: ['setting', 'user', 'patient', 'glucose', 'bp', 'body', 'lab', 'foot', 'eye', 'visit', 'med', 'adh', 'appt'],
+  TYPES: ['setting', 'user', 'patient', 'glucose', 'bp', 'body', 'lab', 'foot', 'eye', 'visit', 'med', 'adh', 'appt', 'stand'],
   all: {}, byP: new Map(),
   chk(s) { const r = JSON.parse(s); if (r.error) fail(r.error); return r; },
   init() {
@@ -57,11 +57,13 @@ const Store = {
 };
 
 // ---- settings ----
-const REF = { fast: 7.0, post: 10.0, hypo: 3.9, hypo2: 3.0, vhigh: 13.9, a1c: 7.0, dmS: 130, dmD: 80, htS: 140, htD: 90, sevS: 180, sevD: 110, mA1c: 6, mA1cHigh: 3, mFoot: 12, mEye: 12, mKidney: 12, mLipid: 12, quiet: 90 };
+const REF = { fast: 7.0, post: 10.0, hypo: 3.9, hypo2: 3.0, vhigh: 13.9, a1c: 7.0, dmS: 130, dmD: 80, htS: 140, htD: 90, sevS: 180, sevD: 110, lowS: 90, lowD: 60, mA1c: 6, mA1cHigh: 3, mFoot: 12, mEye: 12, mKidney: 12, mLipid: 12, quiet: 90 };
 const Cfg = {
   get rec() { return Store.all.setting[0] || {}; },
   get: k => Cfg.rec[k] ?? { unit: 'mmol/L', lock: 5, secure: true, prefix: 'DIA' }[k],
   ref: k => Cfg.rec.ref?.[k] ?? REF[k],
+  REFV: 2, // raised when limits are added, so a clinician confirms the new ones
+  get refOk() { const o = Cfg.rec.refOk; return o && o.v === Cfg.REFV ? o : null; },
   set(ch, action, detail) { const r = Store.all.setting[0] || {}; Store.write([['setting', r, ch]], action, detail); }
 };
 
@@ -121,15 +123,19 @@ const Auth = {
 
 // ---- clinical rules ----
 const CTX = [['fasting', 'Fasting'], ['before', 'Before meal'], ['after', 'After meal'], ['random', 'Random']], ctxName = c => (CTX.find(x => x[0] === c) || [0, ''])[1];
-const DM = [['none', 'No diabetes'], ['t1', 'Type 1'], ['t2', 'Type 2'], ['gdm', 'Gestational'], ['other', 'Other type'], ['unclear', 'Type not yet classified']];
+const DM = [['none', 'No diabetes'], ['pre', 'Prediabetes'], ['t1', 'Type 1'], ['t2', 'Type 2'], ['gdm', 'Gestational'], ['other', 'Other type'], ['unclear', 'Type not yet classified']];
 const HT = [['no', 'No hypertension'], ['yes', 'Hypertension'], ['eval', 'Being checked for hypertension']];
+const HTK = ['Primary', 'Secondary', 'Resistant', 'Isolated systolic', 'White-coat', 'Masked', 'Chronic, now pregnant', 'Gestational', 'Pre-eclampsia'];
+const LOWBP = [['no', 'No low blood pressure'], ['low', 'Hypotension'], ['ortho', 'Postural hypotension'], ['meal', 'Hypotension after meals']];
+const RELATED = [['stroke', 'Stroke or TIA'], ['heart', 'Heart failure'], ['chd', 'Coronary heart disease'], ['af', 'Atrial fibrillation'], ['ckd', 'Chronic kidney disease'], ['chol', 'High cholesterol'], ['eyes', 'Retinopathy'], ['nerve', 'Neuropathy'], ['pad', 'Peripheral artery disease'], ['obese', 'Obesity']];
 const Clin = {
   G: 18.0182,
   toMmol: (v, unit) => unit === 'mg/dL' ? r1(v / Clin.G) : r1(v), // one decimal, so 126 mg/dL is 7.0 and 70 mg/dL is 3.9
   show: (mmol, unit = Cfg.get('unit')) => unit === 'mg/dL' ? String(Math.round(mmol * Clin.G)) : mmol.toFixed(1),
   gval(r) { if (r.meter === 'hi') return 'HI'; if (r.meter === 'lo') return 'LO'; const u = Cfg.get('unit'); return r.unit === u ? (u === 'mg/dL' ? String(Math.round(r.v)) : r1(r.v).toFixed(1)) : Clin.show(r.mmol, u); },
   age(p, on = today()) { if (!p.dob) return null; const [y, m, d] = p.dob.split('-').map(Number), [Y, M, D] = on.slice(0, 10).split('-').map(Number); return p.dobEst ? Y - y : Y - y - (M < m || (M === m && D < d) ? 1 : 0); },
-  hasDm: p => !!p.dm && p.dm !== 'none',
+  hasDm: p => !!p.dm && p.dm !== 'none' && p.dm !== 'pre',
+  hasLow: p => !!p.lowbp && p.lowbp !== 'no',
   // Targets: the patient's own first, then the clinic's. None are assumed in pregnancy or under 18.
   targets(p) {
     const t = p.tg || {}, minor = (Clin.age(p) ?? 99) < 18, special = p.preg ? 'pregnancy' : minor ? 'under 18' : '', own = k => t[k] !== undefined && t[k] !== null;
@@ -141,29 +147,54 @@ const Clin = {
   // level: urgent (act now), warn (outside target), ok, none
   glucose(r, p) {
     const T = Clin.targets(p), v = r.meter === 'hi' ? 99 : r.meter === 'lo' ? 0 : r.mmol, U = Cfg.get('unit'), f = x => `${Clin.show(x)} ${U}`;
-    if (v < Cfg.ref('hypo2')) return { level: 'urgent', label: 'Very low', why: `Below ${f(Cfg.ref('hypo2'))}`, kind: 'low' };
-    if (v <= Cfg.ref('hypo')) return { level: 'urgent', label: 'Low', why: `${f(Cfg.ref('hypo'))} or below`, kind: 'low' };
-    if (v >= Cfg.ref('vhigh')) return { level: 'urgent', label: 'Very high', why: `${f(Cfg.ref('vhigh'))} or above`, kind: 'high' };
+    if (v < Cfg.ref('hypo2')) return { level: 'urgent', label: 'Very low', why: `Below ${f(Cfg.ref('hypo2'))}`, kind: 'low', name: 'Hypoglycaemia, level 2', topic: 'hypo' };
+    if (v <= Cfg.ref('hypo')) return { level: 'urgent', label: 'Low', why: `${f(Cfg.ref('hypo'))} or below`, kind: 'low', name: 'Hypoglycaemia', topic: 'hypo' };
+    if (v >= Cfg.ref('vhigh')) return { level: 'urgent', label: 'Very high', why: `${f(Cfg.ref('vhigh'))} or above`, kind: 'high', name: 'Severe hyperglycaemia', topic: 'hyper' };
     const k = r.ctx === 'fasting' || r.ctx === 'before' ? 'fast' : 'post', max = T[k];
     if (max === null) return { level: 'none', label: 'No target set', why: T.special ? `Adult targets are not used in ${T.special === 'pregnancy' ? 'pregnancy' : 'patients under 18'}. Set this patient's own.` : '' };
-    return v < max ? { level: 'ok', label: 'In target', why: `Below ${f(max)} (${ctxName(r.ctx).toLowerCase()})` } : { level: 'warn', label: 'Above target', why: `Target is below ${f(max)} (${ctxName(r.ctx).toLowerCase()})` };
+    return v < max ? { level: 'ok', label: 'In target', why: `Below ${f(max)} (${ctxName(r.ctx).toLowerCase()})` } : { level: 'warn', label: 'Above target', why: `Target is below ${f(max)} (${ctxName(r.ctx).toLowerCase()})`, name: 'Hyperglycaemia', topic: 'hyper' };
   },
   // ISH protocol: three readings one minute apart, use the mean of the last two.
   bpMean(rd) { const u = rd.length > 2 ? rd.slice(-2) : rd, m = k => { const a = u.map(x => x[k]).filter(x => x); return a.length ? Math.round(a.reduce((s, x) => s + x, 0) / a.length) : null; }; return { s: m('s'), d: m('d'), hr: m('hr'), how: rd.length > 2 ? `Average of the last 2 of ${rd.length} readings` : rd.length === 2 ? 'Average of 2 readings' : 'Single reading' }; },
+  // Names the range a reading falls in. It does not diagnose: that takes repeated readings and a clinician.
   bpRange(s, d, home) {
-    if (home) return s >= 135 || d >= 85 ? 'Raised for a home reading' : 'Not raised for a home reading';
-    return s >= 160 || d >= 100 ? 'Grade 2 range' : s >= 140 || d >= 90 ? 'Grade 1 range' : s >= 130 || d >= 85 ? 'High-normal range' : 'Normal range';
+    if (s < Cfg.ref('lowS')) return 'Hypotension range';
+    if (s >= Cfg.ref('sevS') || d >= Cfg.ref('sevD')) return 'Severe hypertension range';
+    if (home) return s >= 135 || d >= 85 ? 'Hypertension range for a home reading' : d < Cfg.ref('lowD') ? 'Lower number in the hypotension range' : 'Normal range for a home reading';
+    const iso = s >= 140 && d < 90 ? ', isolated systolic' : '';
+    return s >= 160 || d >= 100 ? 'Grade 2 hypertension range' + iso : s >= 140 || d >= 90 ? 'Grade 1 hypertension range' + iso : d < Cfg.ref('lowD') ? 'Lower number in the hypotension range' : s >= 130 || d >= 85 ? 'High-normal range' : 'Normal range';
   },
   bp(r, p) {
-    const T = Clin.targets(p), S = Cfg.ref('sevS'), D = Cfg.ref('sevD'), adult = T.special !== 'under 18', range = adult && !p.preg ? Clin.bpRange(r.s, r.d, r.place === 'home') : '';
-    if (p.preg && (r.s >= 160 || r.d >= 110)) return { level: 'urgent', label: 'Severe in pregnancy', why: '160/110 or above', kind: 'preg', range };
-    if (r.s >= S || r.d >= D) return { level: 'urgent', label: 'Severely raised', why: `${S}/${D} or above`, kind: 'high', range };
-    if (p.preg && (r.s >= 140 || r.d >= 90)) return { level: 'urgent', label: 'Raised in pregnancy', why: '140/90 or above', kind: 'preg', range };
-    if (r.s < 90 && adult) return { level: 'warn', label: 'Low', why: 'Upper number below 90', kind: 'low', range };
+    const T = Clin.targets(p), S = Cfg.ref('sevS'), D = Cfg.ref('sevD'), L = Cfg.ref('lowS'), adult = T.special !== 'under 18', range = adult && !p.preg ? Clin.bpRange(r.s, r.d, r.place === 'home') : '', topic = !range ? undefined : /isolated/.test(range) ? 'ish' : /^(Grade|Hypertension)/.test(range) ? 'htn' : /hypotension/i.test(range) ? 'low' : undefined;
+    if (p.preg && (r.s >= 160 || r.d >= 110)) return { level: 'urgent', label: 'Severe in pregnancy', why: '160/110 or above', kind: 'preg', range, topic: 'preg' };
+    if (r.s >= S || r.d >= D) return { level: 'urgent', label: 'Severely raised', why: `${S}/${D} or above`, kind: 'high', range, topic: 'crisis' };
+    if (p.preg && (r.s >= 140 || r.d >= 90)) return { level: 'urgent', label: 'Raised in pregnancy', why: '140/90 or above', kind: 'preg', range, topic: 'preg' };
+    if (r.s < L && adult) return { level: 'urgent', label: 'Low', why: `Upper number below ${L}`, kind: 'low', range, topic: 'low' };
     let ts = T.sys, td = T.dia;
     if (ts === null || td === null) return { level: 'none', label: 'No target set', why: T.special ? `Adult targets are not used in ${T.special === 'pregnancy' ? 'pregnancy' : 'patients under 18'}. Set this patient's own.` : '', range };
     if (r.place === 'home' && !T.dm && !T.bpOwn) { ts = Math.min(ts, 135); td = Math.min(td, 85); }
-    return r.s < ts && r.d < td ? { level: 'ok', label: 'In target', why: `Below ${ts}/${td}`, range } : { level: 'warn', label: 'Above target', why: `Target is below ${ts}/${td}`, range };
+    if (r.s >= ts || r.d >= td) return { level: 'warn', label: 'Above target', why: `Target is below ${ts}/${td}`, range, topic };
+    if (r.d < Cfg.ref('lowD')) return { level: 'warn', label: 'Lower number low', why: `Lower number below ${Cfg.ref('lowD')}. Ask about dizziness and falls`, kind: 'low', range, topic: 'low' };
+    return { level: 'ok', label: 'In target', why: `Below ${ts}/${td}`, range };
+  },
+  // Lying, then standing at 1 and 3 minutes. A fall of 20 upper or 10 lower at either time meets the definition of postural hypotension.
+  stand(r) {
+    const A = [['1 minute', r.as, r.ad], ['3 minutes', r.bs, r.bd]].filter(x => x[1]), W = A.map(([w, s, d]) => ({ w, s: r.ls - s, d: r.ld - d })), m = W.filter(x => x.s >= 20 || x.d >= 10), worst = W.reduce((a, x) => x.s > a.s ? x : a);
+    return m.length ? { level: 'warn', kind: 'low', label: 'Postural drop', why: `Fell by ${Math.max(0, m[0].s)}/${Math.max(0, m[0].d)} after ${m[0].w}`, topic: 'ortho', hit: true } : { level: 'ok', label: 'No postural drop', why: worst.s > 0 || worst.d > 0 ? `Largest fall ${Math.max(0, worst.s)}/${Math.max(0, worst.d)}` : 'Blood pressure did not fall', hit: false };
+  },
+  // Patterns a clinician may want to look into. Wording asks for assessment; nothing is added to the record.
+  prompts(p) {
+    const o = [], T = Clin.targets(p), from = addMonths(today(), -12); if (T.special) return o;
+    const B = Store.recent(p.id, 'bp').filter(r => r.at >= from), days = f => new Set(B.filter(f).map(r => r.at.slice(0, 10))).size, hi = r => r.place === 'home' ? r.s >= 135 || r.d >= 85 : r.s >= 140 || r.d >= 90, lo = r => r.s < Cfg.ref('lowS');
+    if (p.ht !== 'yes' && B[0] && hi(B[0]) && days(hi) > 1) o.push({ topic: 'htn', t: 'Assess for hypertension', s: `Blood pressure was in the hypertension range on ${days(hi)} separate days.` });
+    if (!Clin.hasLow(p) && B[0] && lo(B[0]) && days(lo) > 1) o.push({ topic: 'low', t: 'Assess for hypotension', s: `The upper number was below ${Cfg.ref('lowS')} on ${days(lo)} separate days.` });
+    const s = Store.last(p.id, 'stand'); if (s && p.lowbp !== 'ortho' && Clin.stand(s).hit) o.push({ topic: 'ortho', t: 'Assess for postural hypotension', s: `${Clin.stand(s).why} of standing on ${s.at.slice(8, 10)}/${s.at.slice(5, 7)}/${s.at.slice(0, 4)}.` });
+    if (!Clin.hasDm(p)) {
+      const a = Store.last(p.id, 'lab', r => r.a1c !== undefined && r.at >= from), f = Store.last(p.id, 'glucose', r => r.ctx === 'fasting' && r.mmol && r.at >= from), g = Store.last(p.id, 'glucose', r => r.ctx !== 'fasting' && r.mmol && r.at >= from), U = Cfg.get('unit');
+      const dm = a?.a1c >= 6.5 ? `HbA1c ${a.a1c.toFixed(1)}%` : f?.mmol >= 7 ? `Fasting glucose ${Clin.gval(f)} ${U}` : g?.mmol >= 11.1 ? `Glucose ${Clin.gval(g)} ${U}` : '', pre = a?.a1c >= 5.7 ? `HbA1c ${a.a1c.toFixed(1)}%` : f?.mmol >= 5.6 ? `Fasting glucose ${Clin.gval(f)} ${U}` : '';
+      if (dm) o.push({ topic: 'dm', t: 'Assess for diabetes', s: `${dm} is in the diabetes range. A laboratory test is needed to confirm.` }); else if (pre && p.dm !== 'pre') o.push({ topic: 'pre', t: 'Assess for prediabetes', s: `${pre} is in the prediabetes range. A laboratory test is needed to confirm.` });
+    }
+    return o;
   },
   a1c(v, p) { const T = Clin.targets(p); return T.a1c === null ? { level: 'none', label: 'No target set', why: '' } : v < T.a1c ? { level: 'ok', label: 'In target', why: `Below ${T.a1c}%` } : { level: 'warn', label: 'Above target', why: `Target is below ${T.a1c}%` }; },
   a1cPct: ifcc => r1(0.09148 * ifcc + 2.152), a1cIfcc: pct => Math.round(10.93 * pct - 23.5),
@@ -199,7 +230,7 @@ const Rec = {
     if (!o.dob) fail('Enter the date of birth or the age.');
     const isNew = !p.id;
     if (isNew) { const no = Cfg.rec.nextNo || 1; Store.write([['patient', p, { ...o, no, status: 'active', reg: today(), ...Rec.stamp() }], ['setting', Store.all.setting[0], { nextNo: no + 1 }]], 'Patient registered', `${o.name}, ${Cfg.get('prefix')}-${String(no).padStart(6, '0')}`); }
-    else { const L = { name: 'name', sex: 'sex', dob: 'date of birth', phone: 'phone', address: 'address', nhis: 'NHIS number', kin: 'next of kin', kinPhone: 'next of kin phone', dm: 'diabetes type', dmYear: 'diabetes year', ht: 'hypertension', htYear: 'hypertension year', history: 'medical history', family: 'family history', allergy: 'allergies', sickle: 'sickle status', smoke: 'smoking', alcohol: 'alcohol', preg: 'pregnancy', consent: 'consent', status: 'status' }; const diff = Object.keys(o).filter(k => L[k] && (o[k] || '') !== (p[k] || '')).map(k => L[k]); Store.write([['patient', p, o]], 'Patient details changed', `${Rec.no(p)}: ${diff.join(', ') || 'no change'}`, p.id); }
+    else { const L = { name: 'name', sex: 'sex', dob: 'date of birth', phone: 'phone', address: 'address', nhis: 'NHIS number', kin: 'next of kin', kinPhone: 'next of kin phone', dm: 'diabetes type', dmYear: 'diabetes year', ht: 'hypertension', htYear: 'hypertension year', htKind: 'hypertension type', lowbp: 'low blood pressure', cond: 'related conditions', history: 'medical history', family: 'family history', allergy: 'allergies', sickle: 'sickle status', smoke: 'smoking', alcohol: 'alcohol', preg: 'pregnancy', consent: 'consent', status: 'status' }; const diff = Object.keys(o).filter(k => L[k] && String(o[k] || '') !== String(p[k] || '')).map(k => L[k]); Store.write([['patient', p, o]], 'Patient details changed', `${Rec.no(p)}: ${diff.join(', ') || 'no change'}`, p.id); }
     return p;
   },
   targets(p, tg) { Auth.need('target'); if ((tg.sys && !tg.dia) || (tg.dia && !tg.sys)) fail('Enter both blood pressure numbers, or leave both empty.'); if (tg.sys && tg.sys <= tg.dia) fail('The upper blood pressure number must be larger.'); const clean = Object.fromEntries(Object.entries(tg).filter(([, v]) => v !== null && v !== '')); Store.write([['patient', p, { tg: Object.keys(clean).length ? clean : null }]], 'Patient targets changed', `${Rec.no(p)}: ${Object.entries(clean).map(x => x.join(' ')).join(', ') || 'clinic targets'}`, p.id); },
@@ -222,6 +253,11 @@ const Rec = {
     const m = Clin.bpMean(rd), r = { p: p.id, at, rd, s: m.s, d: m.d, hr: m.hr, how: m.how, place: o.place, arm: o.arm, pos: o.pos, notes: o.notes, demo: p.demo, ...Rec.stamp() };
     if (Clin.bp(r, p).level === 'urgent') r.urgent = true;
     return Store.write([['bp', r]], 'Blood pressure recorded', `${Rec.no(p)}: ${m.s}/${m.d}`, p.id);
+  },
+  stand(p, o) {
+    const pair = (a, b, n, need) => { if (!o[a] && !o[b] && !need) return; if (!o[a] || !o[b]) fail(`${n}: enter both numbers.`); if (o[a] < 40 || o[a] > 300 || o[b] < 20 || o[b] > 200 || o[a] <= o[b]) fail(`${n}: ${o[a]}/${o[b]} is not a possible reading.`); };
+    pair('ls', 'ld', 'Lying', true); pair('as', 'ad', 'Standing, 1 minute'); pair('bs', 'bd', 'Standing, 3 minutes'); if (!o.as && !o.bs) fail('Enter at least one standing reading.');
+    return Rec.add('stand', p, o, 'Lying and standing test recorded', Clin.stand(o).label);
   },
   add(t, p, o, what, detail = '') { Auth.need(t === 'med' ? 'med' : 'record'); if (o.at) o.at = Rec.when(o.at); if (!Object.keys(o).some(k => k !== 'at' && o[k] !== null && o[k] !== '' && o[k] !== undefined)) fail('Nothing has been entered.'); return Store.write([[t, { p: p.id, ...o, demo: p.demo, ...Rec.stamp() }]], what, `${Rec.no(p)}${detail ? ': ' + detail : ''}`, p.id); },
   lab(p, o) {
@@ -251,7 +287,7 @@ const Q = {
   missed: a => a.state === 'missed' || (a.state === 'booked' && a.on < today()),
   appts: f => Store.all.appt.filter(a => !a.void && f(a) && Store.patient(a.p)).sort((a, b) => (a.on + (a.time || '99')).localeCompare(b.on + (b.time || '99'))),
   urgent() { const o = []; for (const t of ['glucose', 'bp']) for (const r of Store.all[t]) if (r.urgent && !r.rv && !r.void) o.push({ t, r }); return o.sort((a, b) => a.r.at < b.r.at ? 1 : -1); },
-  lastSeen(p) { let m = p.reg; for (const t of ['glucose', 'bp', 'body', 'lab', 'foot', 'eye', 'visit']) for (const r of Store.of(p.id, t)) { if ((t === 'glucose' && r.src === 'home') || (t === 'bp' && r.place === 'home')) continue; if (r.at.slice(0, 10) > m) m = r.at.slice(0, 10); } for (const a of Store.of(p.id, 'appt')) if (a.state === 'attended' && a.on > m) m = a.on; return m; },
+  lastSeen(p) { let m = p.reg; for (const t of ['glucose', 'bp', 'body', 'lab', 'foot', 'eye', 'visit', 'stand']) for (const r of Store.of(p.id, t)) { if ((t === 'glucose' && r.src === 'home') || (t === 'bp' && r.place === 'home')) continue; if (r.at.slice(0, 10) > m) m = r.at.slice(0, 10); } for (const a of Store.of(p.id, 'appt')) if (a.state === 'attended' && a.on > m) m = a.on; return m; },
   // missed the latest appointment, or not seen for a while, with nothing booked ahead
   followUp() { return Q.active().map(p => { const A = Store.of(p.id, 'appt'); if (A.some(a => a.state === 'booked' && a.on >= today())) return null; const seen = Q.lastSeen(p), miss = A.filter(a => Q.missed(a) && a.on > seen).sort((a, b) => a.on < b.on ? 1 : -1)[0], gap = daysBetween(seen, today()); return miss ? { p, seen, why: `Missed ${miss.on}`, miss } : gap >= Cfg.ref('quiet') ? { p, seen, gap } : null; }).filter(Boolean).sort((a, b) => a.seen < b.seen ? -1 : 1); },
   // share of patients whose latest result in the past 12 months is in target
