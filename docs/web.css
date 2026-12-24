@@ -1,0 +1,3 @@
+.webbar{position:fixed;top:0;left:0;right:0;z-index:40;background:#7C170F;color:#fff;text-align:center;font-size:14.5px;font-weight:600;line-height:20px;padding:4px 10px;height:28px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#app{padding-top:28px}.sheet{top:28px}
+@media(min-width:640px){body{background:#062F38}#app,.sheet{max-width:560px;margin:0 auto}#app{background:var(--bg)}#toast{max-width:528px;margin:0 auto}main>*{max-width:none!important}main>.daybar,main>.phead,main>.allergy,main>.chips{margin-left:-16px!important;margin-right:-16px!important}.chips{flex-wrap:wrap;overflow:visible}}

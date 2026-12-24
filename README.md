@@ -8,6 +8,10 @@ Offline Android app for clinics looking after people with high blood pressure an
 
 Build: `android/build.sh` on Ubuntu with `openjdk`, `aapt`, `dalvik-exchange`, `zipalign`, `apksigner` and `android-sdk-platform-23` installed. Raise `versionCode` and `versionName` in `android/AndroidManifest.xml` for each release.
 
+## Browser version, for testing only
+
+`python3 web/build.py` rebuilds `docs/` from `www/`. GitHub Pages serves it at https://obedopponggyamfi.github.io/diacare-clinical/. Do not enter real patients there. Test with `node test/web.mjs`.
+
 **Signing key:** `android/release.jks` and `android/keystore-password.txt`. Every update must be signed with this key or phones will refuse it. Keep them private and never put them on GitHub (`.gitignore` leaves them out).
 
 Third party: jsPDF and jsPDF-AutoTable (MIT), Atkinson Hyperlegible Next and Noto Sans (SIL Open Font License 1.1).
