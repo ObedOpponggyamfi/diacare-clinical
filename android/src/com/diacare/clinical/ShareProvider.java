@@ -17,6 +17,7 @@ public class ShareProvider extends ContentProvider {
     return f;
   }
   static String mime(String n) {
+    if (n.endsWith(".png")) return "image/png";
     if (n.endsWith(".pdf")) return "application/pdf";
     if (n.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     return "application/octet-stream";

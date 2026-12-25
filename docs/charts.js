@@ -2,7 +2,7 @@
 /* Reading scales and trend charts, drawn as SVG. Tap or drag on a chart to read any point. */
 const Chart = {
   defs: {}, n: 0,
-  col: { urgent: '#B42318', warn: '#B86A00', ok: '#1B6B3A', none: '#51666D' },
+  col: { urgent: '#B42318', warn: '#B86A00', watch: '#2F6DB5', ok: '#1B6B3A', none: '#51666D' },
   // A ruled scale, like the column of a mercury sphygmomanometer laid flat.
   scale({ min, max, step, major, bands, marks, bar, col, fmt = String }) {
     const W = 340, x = v => 8 + (Math.min(max, Math.max(min, v)) - min) / (max - min) * (W - 16); let t = '';
@@ -29,7 +29,7 @@ const Chart = {
   line({ pts, band, col, fmt, minSpan = 4, label }) { // pts: x, y, lv, tip, oldest first
     const ys = pts.map(p => p.y).concat((band || []).flat()), pad = 0.08 * Math.max(minSpan, Math.max(...ys) - Math.min(...ys)); let lo = Math.max(0, Math.min(...ys) - pad), hi = Math.max(...ys) + pad;
     const H = 190, A = Chart.axis(pts, lo, hi, band, fmt, 340, H, 36, 24); pts.forEach(p => p.px = A.x(p.x));
-    return Chart.wrap('c' + ++Chart.n, A.back + [0, 1].map(g => `<polyline points="${pts.filter(p => (p.g || 0) === g).map(p => `${p.px.toFixed(1)},${A.y(p.y).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" ${g ? 'stroke-dasharray="5 4"' : ''}/>`).join('') + pts.map(p => p.lv === 'urgent' || p.lv === 'warn' ? `<circle cx="${p.px}" cy="${A.y(p.y)}" r="${pts.length > 40 ? 3 : 4.5}" fill="${Chart.col[p.lv]}" stroke="#fff" stroke-width="${pts.length > 40 ? 1 : 2}"/>` : `<circle cx="${p.px}" cy="${A.y(p.y)}" r="${pts.length > 40 ? 2.5 : 4}" fill="${col}" stroke="#fff" stroke-width="${pts.length > 40 ? 1 : 2}"/>`).join(''), H, pts, label);
+    return Chart.wrap('c' + ++Chart.n, A.back + [0, 1].map(g => `<polyline points="${pts.filter(p => (p.g || 0) === g).map(p => `${p.px.toFixed(1)},${A.y(p.y).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" ${g ? 'stroke-dasharray="5 4"' : ''}/>`).join('') + pts.map(p => p.lv === 'urgent' || p.lv === 'warn' || p.lv === 'watch' ? `<circle cx="${p.px}" cy="${A.y(p.y)}" r="${pts.length > 40 ? 3 : 4.5}" fill="${Chart.col[p.lv]}" stroke="#fff" stroke-width="${pts.length > 40 ? 1 : 2}"/>` : `<circle cx="${p.px}" cy="${A.y(p.y)}" r="${pts.length > 40 ? 2.5 : 4}" fill="${col}" stroke="#fff" stroke-width="${pts.length > 40 ? 1 : 2}"/>`).join(''), H, pts, label);
   },
   bars({ pts, target, label }) { // blood pressure: one bar from lower to upper number for each reading
     const lo = Math.min(50, ...pts.map(p => p.d)) - 5, hi = Math.max(150, ...pts.map(p => p.s)) + 8, H = 210, A = Chart.axis(pts, lo, hi, [], v => Math.round(v), 340, H, 36, 24), w = pts.length > 30 ? 3 : pts.length > 14 ? 5 : 8; pts.forEach(p => p.px = A.x(p.x));

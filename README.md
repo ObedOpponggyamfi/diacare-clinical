@@ -1,8 +1,8 @@
-# DiaCare Clinical 1.1.0
+# DiaCare Clinical 1.2.0
 
 Offline Android app for clinics looking after people with high blood pressure and diabetes. Package `com.diacare.clinical`, Android 7.0 or later.
 
-- `www/` screens and rules. `core.js` holds storage, roles and all clinical limits; `forms.js` the entry forms; `app.js` the screens; `guide.js` the conditions guide; `files.js` PDF, Excel and backup.
+- `www/` screens and rules. `core.js` holds storage, roles and all clinical limits; `forms.js` the entry forms; `app.js` the screens; `guide.js` the conditions guide; `shot.js` the screenshot tool; `files.js` PDF, Excel and backup.
 - `android/` the Android side: encrypted record store, file sharing, icon, build script.
 - `test/run.mjs` automated test in a phone-sized browser. In `lib/` run `npm install`, then `node test/run.mjs`.
 
